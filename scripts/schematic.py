@@ -10,6 +10,8 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 
+from route_grid import NoRoute, plan, polyline
+
 
 SVG = 'http://www.w3.org/2000/svg'
 INK = 'http://www.inkscape.org/namespaces/inkscape'
@@ -95,6 +97,16 @@ def intersects(a, b, c, d):
     return side(a, b, c) * side(a, b, d) <= 0 and side(c, d, a) * side(c, d, b) <= 0
 
 
+def segment_interaction(a, b, c, d):
+    if a[0] == b[0] == c[0] == d[0] or a[1] == b[1] == c[1] == d[1]:
+        axis = 1 if a[0] == b[0] else 0
+        start = max(min(a[axis], b[axis]), min(c[axis], d[axis]))
+        end = min(max(a[axis], b[axis]), max(c[axis], d[axis]))
+        if start < end:
+            return 'overlap'
+    return 'crossing' if intersects(a, b, c, d) else None
+
+
 def port(rectangle, side, gap, offset=0.5):
     x, y, w, h = rectangle
     dx, dy = PORTS[side]
@@ -130,6 +142,8 @@ def route(edge, nodes, previous, canvas):
         through_endpoints = sum(touches_box(p, q, rectangle) for p, q in segments for rectangle in (a, b))
         return (outside, through_endpoints, len(hits), crossings * 36 + distance + len(segments) * 5), hits
 
+    method = 'waypoints' if 'via' in edge else 'simple'
+    note = None
     if 'via' in edge:
         routes = [[start, *(pair(p) for p in edge['via']), end]]
     else:
@@ -148,7 +162,22 @@ def route(edge, nodes, previous, canvas):
         raise ValueError(f'{edge["id"]}: no visible edge; specify distinct endpoints or ports and via')
     points = min(routes, key=lambda points: evaluate(points)[0])
     score, hits = evaluate(points)
-    return points, hits, score[0], score[1]
+    if method == 'simple' and any(score[:3]):
+        clearance = 5
+        try:
+            lead = port(a, source_side, clearance + 3, source_offset)
+            leave = port(b, target_side, clearance + 3, target_offset)
+            earlier = [(None, p, q) for p, q in previous]
+            interior = plan(lead, leave, canvas, nodes.values(), earlier, clearance,
+                            touches_box, segment_interaction)
+            candidate = polyline([start, *interior, end])
+            if len(candidate) >= 2:
+                new_score, new_hits = evaluate(candidate)
+                if not any(new_score[:3]):
+                    points, score, hits, method = candidate, new_score, new_hits, 'orthogonal'
+        except NoRoute as error:
+            note = str(error)
+    return points, hits, score[0], score[1], method, note
 
 
 def evidence_index(data, source_dir):
@@ -283,13 +312,18 @@ def compose(data, source_dir):
         if kind not in KINDS or any(edge[k] not in node_boxes for k in ('source', 'target')):
             raise ValueError(f'{key}: unsupported kind or missing source/target node')
         elements[key].update(source=edge['source'], target=edge['target'], kind=kind)
-        points, hits, outside, through = route(edge, node_boxes, previous_segments, canvas)
+        points, hits, outside, through, method, note = route(edge, node_boxes, previous_segments, canvas)
         segments = list(zip(points, points[1:]))
         cross_count = sum(intersects(p, q, r, s) for p, q in segments for r, s in previous_segments)
         previous_segments.extend(segments)
         if hits or outside or through or cross_count:
             warnings.append(f'{key}: inspect route (other nodes={hits}, outside={outside}, '
                             f'endpoint penetrations={through}, earlier path crossings={cross_count})')
+        elements[key]['route'] = {'method': method, 'points': points, 'intersected_nodes': hits,
+                                  'points_outside': outside, 'endpoint_penetrations': through,
+                                  'earlier_path_crossings': cross_count}
+        if note:
+            elements[key]['route']['planning_note'] = note
         g = object_group(paths, edge)
         style = relationship_style(edge, defs, marker_ids)
         legend_styles[(kind, style['stroke'], 'stroke-dasharray' in style)] = style

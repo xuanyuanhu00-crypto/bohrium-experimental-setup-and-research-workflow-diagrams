@@ -204,6 +204,8 @@ def compose(spec, base_dir):
     finally:
         schematic.KINDS = prior
     port_evidence = annotate_ports(svg, nodes, ports, used)
+    for key, item in metadata.items():
+        item['route'] = geometry['elements'][key]['route']
     audit = {'version': '1.0.0', 'evidence': geometry['evidence'], 'stages': stages, 'nodes': nodes,
              'interfaces': port_evidence, 'links': metadata, 'one_valid_precedence_order': linearized,
              'warnings': [*geometry['warnings'], *warnings]}
