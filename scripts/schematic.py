@@ -271,9 +271,18 @@ def compose(data, source_dir):
         if not contains(canvas, (x, y, w, h)):
             warnings.append(f'{key}: group extends outside the canvas')
         g = object_group(regions, obj)
-        add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
-                        'fill': color(obj.get('fill', '#F1F5F9')), 'stroke': '#A8B8C6'})
-        add_text(g, x + 12, y + 22, obj['label'], 15, bold=True)
+        if obj.get('physical_assembly'):
+            default_fill = '#F7FBFA' if obj.get('parent') else '#EDF6F4'
+            g.set('data-group-kind', 'physical-assembly')
+            if obj.get('parent'):
+                g.set('data-parent-assembly', obj['parent'])
+            add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
+                            'fill': color(obj.get('fill', default_fill)), 'stroke': '#45847D', 'stroke-width': 1.5})
+            add_text(g, x + 12, y + 22, obj['label'], 15, fill='#1F655D', bold=True)
+        else:
+            add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
+                            'fill': color(obj.get('fill', '#F1F5F9')), 'stroke': '#A8B8C6'})
+            add_text(g, x + 12, y + 22, obj['label'], 15, bold=True)
 
     previous_segments = []
     label_boxes = {}
