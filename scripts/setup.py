@@ -42,6 +42,60 @@ def evidence_links(obj, inventory):
     return refs
 
 
+def assembly_frames(assemblies, nodes, inventory):
+    """Describe evidenced containment independently of stage and flow membership."""
+    records = {key: {**frame, 'subassemblies': [], 'components': []} for key, frame in assemblies.items()}
+    boxes = {key: schematic.box(frame) for key, frame in assemblies.items()}
+    title_bounds = {}
+    parent_by_id = {}
+    for key, frame in assemblies.items():
+        evidence_links(frame, inventory)
+        label = frame['label']
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(f'{key}: give the named assembly a visible title')
+        x, y, width, height = boxes[key]
+        title_width = schematic.estimated_width(label, 15)
+        if width < title_width + 24 or height < 29:
+            raise ValueError(f'{key}: the assembly frame is too small for its title')
+        title_bounds[key] = (x + 9, y + 6, title_width + 7, 21)
+        parent_by_id[key] = frame.get('parent')
+        if frame.get('parent') is not None and frame['parent'] not in assemblies:
+            raise ValueError(f'{key}: unknown assembly parent {frame["parent"]!r}')
+
+    def contain(parent, key, box):
+        if box == boxes[parent] or not schematic.contains(boxes[parent], box):
+            raise ValueError(f'{key}: drawing box does not fit inside assembly {parent!r}')
+        if schematic.overlaps(box, title_bounds[parent]):
+            raise ValueError(f'{key}: drawing box obscures the label of assembly {parent!r}')
+
+    ancestry = {}
+    for key in assemblies:
+        parents = []
+        parent = parent_by_id[key]
+        while parent is not None:
+            if parent == key or parent in parents:
+                raise ValueError(f'{key}: cycle in assembly containment')
+            parents.append(parent)
+            parent = parent_by_id[parent]
+        ancestry[key] = parents
+        if parents:
+            records[parents[0]]['subassemblies'].append(key)
+    for key, parent in parent_by_id.items():
+        if parent is not None:
+            contain(parent, key, boxes[key])
+    for key, node in nodes.items():
+        parent = node.get('assembly')
+        if parent is None:
+            continue
+        if parent not in assemblies:
+            raise ValueError(f'{key}: unknown component assembly {parent!r}')
+        contain(parent, key, schematic.box(node))
+        records[parent]['components'].append(key)
+
+    ordered = sorted(assemblies, key=lambda key: len(ancestry[key]))
+    return [{**assemblies[key], 'physical_assembly': True} for key in ordered], records
+
+
 def node_graph(nodes, stages, inventory):
     drawing, ports = [], {}
     for key, node in nodes.items():
@@ -161,9 +215,21 @@ def precedence_order(nodes, edges):
     return linearized
 
 
-def annotate_ports(svg, nodes, ports, used):
+def annotate_ports(svg, nodes, ports, used, warnings, *, assemblies_enabled=False):
     layer = schematic.layer(svg, 'interfaces')
     audit = {}
+    by_id = {element.get('id'): element for element in svg.iter() if element.get('id')}
+    occupied = defaultdict(list)
+    for key in nodes:
+        for caption in by_id[key].iter(f'{{{schematic.SVG}}}text'):
+            size = float(caption.get('font-size'))
+            for line in caption:
+                span = schematic.estimated_width(line.text, size)
+                occupied[key].append((float(line.get('x')) - span/2 - 3, float(line.get('y')) - size,
+                                      span + 6, 1.32 * size))
+    for pair in used:
+        px, py = ports[pair]['coordinate']
+        occupied[pair[0]].append((px - 5, py - 5, 10, 10))
     for key, port in ports.items():
         node, port_id = key
         digest = hashlib.sha256(json.dumps([node, port_id]).encode()).hexdigest()[:16]
@@ -179,10 +245,28 @@ def annotate_ports(svg, nodes, ports, used):
         if port.get('label'):
             dx, dy = schematic.PORTS[port['side']]
             anchor = 'end' if dx > 0 else 'start' if dx < 0 else 'middle'
-            schematic.add_text(g, x - dx * 9, y - dy * 12 + (4 if dx else 0), port['label'], 11, anchor=anchor)
-    by_id = {element.get('id'): element for element in svg.iter() if element.get('id')}
+            tx, ty = x - dx * 9, y - dy * 12 + (4 if dx else 0)
+            span = schematic.estimated_width(port['label'], 11) + 4
+            left = tx - {'end': span, 'start': 0, 'middle': span/2}[anchor]
+            frame = schematic.box(nodes[node])
+            rect = (left, ty - 11, span, 15)
+            # Side labels slide along their own edge. Keep the connector and port fixed.
+            shifts = (0, -22, 22, -30, 30) if dx and nodes[node]['kind'] != 'decision' else (0,)
+            for shift in shifts:
+                candidate = (left, ty + shift - 11, span, 15)
+                if schematic.contains(frame, candidate) and not any(
+                        schematic.overlaps(candidate, other) for other in occupied[node]):
+                    ty += shift
+                    rect = candidate
+                    break
+            else:
+                warnings.append(f'{node}.{port_id}: check the interface caption and enlarge the component if needed')
+            occupied[node].append(rect)
+            schematic.add_text(g, tx, ty, port['label'], 11, anchor=anchor)
     for key, node in nodes.items():
         by_id[key].set('data-node-kind', node['kind'])
+        if assemblies_enabled and node.get('assembly') is not None:
+            by_id[key].set('data-assembly', node['assembly'])
     return audit
 
 
@@ -191,22 +275,27 @@ def compose(spec, base_dir):
     stages = indexed(spec.get('stages', []), 'stage')
     nodes = indexed(spec['nodes'], 'node')
     links = indexed(spec['links'], 'link')
+    assemblies = indexed(spec.get('assemblies', []), 'assembly')
     for stage in stages.values():
         evidence_links(stage, evidence)
     shapes, ports = node_graph(nodes, stages, evidence)
+    physical_groups, hierarchy = assembly_frames(assemblies, nodes, evidence) if assemblies else ([], {})
     routes, metadata, used, warnings = edge_graph(links, nodes, ports, evidence)
     linearized = precedence_order(nodes, routes)
-    rendering = {**spec, 'groups': list(stages.values()), 'nodes': shapes, 'edges': routes, 'legend': spec.get('legend', True)}
+    rendering = {**spec, 'groups': [*stages.values(), *physical_groups], 'nodes': shapes, 'edges': routes,
+                 'legend': spec.get('legend', True)}
     prior = schematic.KINDS
     try:
         schematic.KINDS = STYLES
         svg, geometry = schematic.compose(rendering, base_dir)
     finally:
         schematic.KINDS = prior
-    port_evidence = annotate_ports(svg, nodes, ports, used)
+    port_evidence = annotate_ports(svg, nodes, ports, used, warnings, assemblies_enabled=bool(assemblies))
     audit = {'version': '1.0.0', 'evidence': geometry['evidence'], 'stages': stages, 'nodes': nodes,
              'interfaces': port_evidence, 'links': metadata, 'one_valid_precedence_order': linearized,
              'warnings': [*geometry['warnings'], *warnings]}
+    if hierarchy:
+        audit['assemblies'] = hierarchy
     return svg, audit
 
 
