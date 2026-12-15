@@ -190,6 +190,25 @@ def add_text(parent, x, y, label, size, *, anchor='start', fill='#172D42', bold=
                                'fill': fill, 'font-weight': 'bold' if bold else 'normal'}, label)
 
 
+def group_caption_bounds(text, x, y):
+    return x - 2, y - 16, estimated_width(text, 15) + 4, 20
+
+
+def place_stage_caption(stage, frame, canvas, occupied):
+    x, y, width, height = frame
+    text = stage['label']
+    text_width = estimated_width(text, 15)
+    left, center, right = x + 12, x + (width - text_width) / 2, x + width - 12 - text_width
+    top = y + 22
+    candidates = ((left, top), (center, top), (right, top), (left, top + 22), (center, top + 22), (right, top + 22),
+                  (left, y + height - 8), (right, y + height - 8), (left, y - 6))
+    for point in candidates:
+        bounds = group_caption_bounds(text, *point)
+        if contains(canvas, bounds) and not any(overlaps(bounds, rect) for rect in occupied):
+            return point, bounds, True
+    return (left, top), group_caption_bounds(text, left, top), False
+
+
 def mark(defs, marker_ids, style, stroke):
     key = style, stroke
     if key in marker_ids:
@@ -261,6 +280,9 @@ def compose(data, source_dir):
                                                ('groups', 'relationships', 'nodes', 'labels', 'legend'))
     group_boxes = {obj['id']: box(obj) for obj in groups}
     node_boxes = {obj['id']: box(obj) for obj in nodes}
+    assembly_boxes = [group_boxes[obj['id']] for obj in groups if obj.get('physical_assembly')]
+    visible_titles = []
+    raised_stages = []
 
     def object_group(parent, obj):
         return add(parent, 'g', {'id': obj['id'], 'data-evidence': ' '.join(elements[obj['id']]['evidence'])})
@@ -271,9 +293,25 @@ def compose(data, source_dir):
         if not contains(canvas, (x, y, w, h)):
             warnings.append(f'{key}: group extends outside the canvas')
         g = object_group(regions, obj)
-        add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
-                        'fill': color(obj.get('fill', '#F1F5F9')), 'stroke': '#A8B8C6'})
-        add_text(g, x + 12, y + 22, obj['label'], 15, bold=True)
+        title_box = group_caption_bounds(obj['label'], x + 12, y + 22) if assembly_boxes else None
+        if obj.get('physical_assembly'):
+            default_fill = '#F7FBFA' if obj.get('parent') else '#EDF6F4'
+            g.set('data-group-kind', 'physical-assembly')
+            if obj.get('parent'):
+                g.set('data-parent-assembly', obj['parent'])
+            add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
+                            'fill': color(obj.get('fill', default_fill)), 'stroke': '#45847D', 'stroke-width': 1.5})
+            add_text(g, x + 12, y + 22, obj['label'], 15, fill='#1F655D', bold=True)
+            visible_titles.append(title_box)
+        else:
+            add(g, 'rect', {'x': x, 'y': y, 'width': w, 'height': h, 'rx': 10,
+                            'fill': color(obj.get('fill', '#F1F5F9')), 'stroke': '#A8B8C6'})
+            if title_box and any(overlaps(title_box, frame) for frame in assembly_boxes):
+                raised_stages.append(obj)
+            else:
+                add_text(g, x + 12, y + 22, obj['label'], 15, bold=True)
+                if title_box:
+                    visible_titles.append(title_box)
 
     previous_segments = []
     label_boxes = {}
@@ -369,6 +407,24 @@ def compose(data, source_dir):
             if overlaps(rect, occupied):
                 warnings.append(f'{key}: edge label may overlap {other}')
         positioned_labels[key] = rect
+
+    if raised_stages:
+        occupied = [*visible_titles, *node_boxes.values(), *label_boxes.values()]
+        for x, y, w, h in assembly_boxes:
+            occupied.extend(((x - 2, y - 2, w + 4, 4), (x - 2, y + h - 2, w + 4, 4),
+                             (x - 2, y, 4, h), (x + w - 2, y, 4, h)))
+        if data.get('title'):
+            occupied.append((24, 11, estimated_width(data['title'], 23), 30))
+        for stage in raised_stages:
+            key = stage['id']
+            point, bounds, clear = place_stage_caption(stage, group_boxes[key], canvas, occupied)
+            caption = add_text(labels, *point, stage['label'], 15, bold=True)
+            caption.set('id', f'figure-stage-caption-{key}')
+            caption.set('data-for', key)
+            caption.set('data-evidence', ' '.join(elements[key]['evidence']))
+            occupied.append(bounds)
+            if not clear:
+                warnings.append(f'{key}: inspect stage caption clearance in the mixed assembly layout')
 
     if data.get('legend'):
         entries = []
