@@ -18,6 +18,8 @@ Choose a link `kind` from `material_flow`, `signal_flow`, `energy_flow`, `return
 
 Each key in the `evidence` object has `source`, `locator`, `statement`, optional `version` and `sha256`. When the path resolves, the compiler records or verifies the source hash. Use original table or page locations for labels, connections and physical constraints. Inspect route and hierarchy warnings before delivery. Programmatic validation covers the drawing contract. A reviewer must still decide whether the material justifies each asserted connection and chronological relation.
 
+Check the exported interface labels at the intended print size. A left or right caption can move vertically inside a rectangular component to clear its name. The connection dot stays on the documented port. If a warning remains, increase the available space or use an evidenced short label. Confirm that each label still identifies the correct interface.
+
 ## Minimal synthetic example
 
 This invented classroom water-flow diagram demonstrates the interface. Save `note.txt` and `setup.json` in the same directory.

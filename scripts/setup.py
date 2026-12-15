@@ -161,9 +161,21 @@ def precedence_order(nodes, edges):
     return linearized
 
 
-def annotate_ports(svg, nodes, ports, used):
+def annotate_ports(svg, nodes, ports, used, warnings):
     layer = schematic.layer(svg, 'interfaces')
     audit = {}
+    by_id = {element.get('id'): element for element in svg.iter() if element.get('id')}
+    occupied = defaultdict(list)
+    for key in nodes:
+        for caption in by_id[key].iter(f'{{{schematic.SVG}}}text'):
+            size = float(caption.get('font-size'))
+            for line in caption:
+                span = schematic.estimated_width(line.text, size)
+                occupied[key].append((float(line.get('x')) - span/2 - 3, float(line.get('y')) - size,
+                                      span + 6, 1.32 * size))
+    for pair in used:
+        px, py = ports[pair]['coordinate']
+        occupied[pair[0]].append((px - 5, py - 5, 10, 10))
     for key, port in ports.items():
         node, port_id = key
         digest = hashlib.sha256(json.dumps([node, port_id]).encode()).hexdigest()[:16]
@@ -179,8 +191,24 @@ def annotate_ports(svg, nodes, ports, used):
         if port.get('label'):
             dx, dy = schematic.PORTS[port['side']]
             anchor = 'end' if dx > 0 else 'start' if dx < 0 else 'middle'
-            schematic.add_text(g, x - dx * 9, y - dy * 12 + (4 if dx else 0), port['label'], 11, anchor=anchor)
-    by_id = {element.get('id'): element for element in svg.iter() if element.get('id')}
+            tx, ty = x - dx * 9, y - dy * 12 + (4 if dx else 0)
+            span = schematic.estimated_width(port['label'], 11) + 4
+            left = tx - {'end': span, 'start': 0, 'middle': span/2}[anchor]
+            frame = schematic.box(nodes[node])
+            rect = (left, ty - 11, span, 15)
+            # Side labels slide along their own edge. Keep the connector and port fixed.
+            shifts = (0, -22, 22, -30, 30) if dx and nodes[node]['kind'] != 'decision' else (0,)
+            for shift in shifts:
+                candidate = (left, ty + shift - 11, span, 15)
+                if schematic.contains(frame, candidate) and not any(
+                        schematic.overlaps(candidate, other) for other in occupied[node]):
+                    ty += shift
+                    rect = candidate
+                    break
+            else:
+                warnings.append(f'{node}.{port_id}: check the interface caption and enlarge the component if needed')
+            occupied[node].append(rect)
+            schematic.add_text(g, tx, ty, port['label'], 11, anchor=anchor)
     for key, node in nodes.items():
         by_id[key].set('data-node-kind', node['kind'])
     return audit
@@ -203,7 +231,7 @@ def compose(spec, base_dir):
         svg, geometry = schematic.compose(rendering, base_dir)
     finally:
         schematic.KINDS = prior
-    port_evidence = annotate_ports(svg, nodes, ports, used)
+    port_evidence = annotate_ports(svg, nodes, ports, used, warnings)
     audit = {'version': '1.0.0', 'evidence': geometry['evidence'], 'stages': stages, 'nodes': nodes,
              'interfaces': port_evidence, 'links': metadata, 'one_valid_precedence_order': linearized,
              'warnings': [*geometry['warnings'], *warnings]}
